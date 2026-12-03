@@ -22,7 +22,7 @@ namespace SonySortTool
         readonly DayTable list;
         readonly Label status;
         readonly PillButton runButton, undoButton, openButton;
-        readonly Toggle xmlBox, sizeBox, cardBox;
+        readonly Toggle xmlBox, sizeBox, liftBox, cardBox;
         readonly SlimProgress progress;
         bool busy;
         string currentPath;
@@ -74,11 +74,14 @@ namespace SonySortTool
             sizeBox = new Toggle { Text = "날짜 폴더 이름에 용량 붙이기", Note = "예: 261004_DATA_26G", Checked = settings.AddSize };
             sizeBox.CheckedChanged += (s, e) => { settings.AddSize = sizeBox.Checked; settings.Save(); RefreshPreview(); };
             new ToolTip().SetToolTip(sizeBox, "폴더 이름이 바뀌므로 Premiere로 가져오기 전에 정리하세요.\n카드를 포맷한 뒤에도 백업본과 용량을 비교할 수 있습니다.");
+            liftBox = new Toggle { Text = "날짜 폴더를 복사한 폴더 밖으로 꺼내기", Note = "복사한 폴더가 비면 지웁니다", Checked = settings.LiftOut };
+            liftBox.CheckedChanged += (s, e) => { settings.LiftOut = liftBox.Checked; settings.Save(); RefreshPreview(); };
+            new ToolTip().SetToolTip(liftBox, "날짜 폴더를 복사한 폴더 옆으로 옮깁니다.\n예: 새 폴더\\261004_DATA_26G → 새 폴더 옆의 261004_DATA_26G\n밖에 같은 이름의 폴더가 있으면 꺼내지 않습니다.");
             cardBox = new Toggle { Text = "남은 카드 관리 파일도 휴지통으로", Note = "썸네일·카드 정보 (영상·사진이 섞인 폴더는 남김)", Checked = settings.TrashCard };
             cardBox.CheckedChanged += (s, e) => { settings.TrashCard = cardBox.Checked; settings.Save(); };
             var options = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
                                                 Margin = new Padding(0, 0, 0, S(8)), BackColor = Theme.Window };
-            foreach (var t in new[] { xmlBox, sizeBox, cardBox }) { t.Margin = new Padding(0, 0, 0, S(2)); options.Controls.Add(t); }
+            foreach (var t in new[] { xmlBox, sizeBox, liftBox, cardBox }) { t.Margin = new Padding(0, 0, 0, S(2)); options.Controls.Add(t); }
 
             // ── 상태 · 버튼 ──
             runButton = new PillButton { Text = "정리 시작", Primary = true, Enabled = false, Font = Theme.Font(10f, FontStyle.Bold),
@@ -87,7 +90,7 @@ namespace SonySortTool
             undoButton = new PillButton { Text = "되돌리기", Visible = false, MinimumSize = new Size(S(104), S(42)), Margin = new Padding(S(8), 0, 0, 0) };
             undoButton.Click += UndoClick;
             openButton = new PillButton { Text = "폴더 열기", Visible = false, MinimumSize = new Size(S(104), S(42)), Margin = new Padding(S(8), 0, 0, 0) };
-            openButton.Click += (s, e) => { if (lastRun != null) Process.Start("explorer.exe", "\"" + lastRun.Root + "\""); };
+            openButton.Click += (s, e) => OpenResult();
             var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right,
                                                 Margin = Padding.Empty, BackColor = Theme.Window };
             buttons.Controls.AddRange(new Control[] { runButton, undoButton, openButton });
@@ -213,6 +216,7 @@ namespace SonySortTool
             if (xml > 0) info.Add(delXml ? string.Format("XML {0}개는 정리 후 휴지통으로 보냅니다.", xml)
                                          : string.Format("XML {0}개는 날짜별 XML 폴더(예: {1}_XML)에 따로 모읍니다.", xml, scan.Items.First(x => x.Kind == Kind.Xml).Day));
             if (scan.Count(Kind.Proxy) > 0) info.Add("프록시는 이름을 바꿔(C0001_Proxy.MP4) 넣습니다. Premiere에서 바로 프록시로 연결됩니다.");
+            AddLiftNotes(warn, info);
             SetNotes(warn.Count > 0 ? Note.Warn : Note.Info, string.Join("\n", warn.Concat(info)));
 
             runButton.Text = "정리 시작";
@@ -220,6 +224,37 @@ namespace SonySortTool
             long bytes = scan.Items.Where(x => !(delXml && x.Kind == Kind.Xml)).Sum(x => x.Size);
             status.Text = string.Format("파일 {0}개({1})를 날짜 폴더 {2}개로 정리합니다. 아직 아무것도 바뀌지 않았습니다.",
                                         scan.Items.Count(x => !(delXml && x.Kind == Kind.Xml)), Bytes(bytes), scan.Days.Count);
+        }
+
+        // 날짜 폴더를 복사한 폴더 밖으로 꺼내는 옵션이 켜져 있으면: 어디로 꺼내는지, 밖에 같은 이름이 있어 꺼내지 않는 폴더
+        void AddLiftNotes(List<string> warn, List<string> info)
+        {
+            string outside = Path.GetDirectoryName(scan.Root);
+            if (!liftBox.Checked || outside == null) return;
+            var taken = scan.Days.Keys.OrderBy(d => d).Select(FolderName).Where(n => Directory.Exists(Path.Combine(outside, n))).ToList();
+            if (taken.Count > 0)
+                warn.Add(string.Format("'{0}' 폴더에 같은 이름이 있어 꺼내지 않습니다: {1}", PlaceName(outside), string.Join(", ", taken)));
+            info.Add(string.Format("정리 후 날짜 폴더를 '{0}' 폴더로 꺼냅니다. '{1}' 폴더가 비면 지웁니다.", PlaceName(outside), PlaceName(scan.Root)));
+        }
+
+        // 경로의 마지막 폴더 이름 (드라이브 맨 위면 경로 그대로)
+        static string PlaceName(string path)
+        {
+            string name = Path.GetFileName(path.TrimEnd('\\'));
+            return name.Length > 0 ? name : path;
+        }
+
+        // [폴더 열기]: 날짜 폴더가 하나면 그 폴더를 바로 엶. 여러 개면 날짜 폴더가 있는 곳을 열고 첫 폴더를 골라 보여 줌
+        void OpenResult()
+        {
+            var r = lastRun;
+            if (r == null) return;
+            var dirs = r.Moved.Select(x => x.Day).Distinct().OrderBy(d => d).Select(d => r.FinalDirs[d]).Where(Directory.Exists).ToList();
+            try {
+                if (dirs.Count == 1) Process.Start("explorer.exe", "\"" + dirs[0] + "\"");
+                else if (dirs.Count > 1) Process.Start("explorer.exe", "/select,\"" + dirs[0] + "\"");
+                else if (Directory.Exists(r.Root)) Process.Start("explorer.exe", "\"" + r.Root + "\"");
+            } catch (Exception) { }
         }
 
         // 미리보기: 만들어질 폴더 이름(옵션 반영) · 결과: 실제 폴더 이름
@@ -318,10 +353,10 @@ namespace SonySortTool
         {
             if (busy || scan == null || scan.Error != null) return;
             var sc = scan;
-            bool delXml = xmlBox.Checked, addSize = sizeBox.Checked, trashCard = cardBox.Checked;
+            bool delXml = xmlBox.Checked, addSize = sizeBox.Checked, trashCard = cardBox.Checked, lift = liftBox.Checked;
             SetBusy(true, "정리하는 중…", sc.Items.Count);
             var report = new Progress<int>(v => progress.Value = v);
-            lastRun = await Task.Run(() => Organizer.Run(sc, delXml, trashCard, addSize, report));
+            lastRun = await Task.Run(() => Organizer.Run(sc, delXml, trashCard, addSize, lift, report));
             SetBusy(false, null, 0);
             ShowResult(sc, delXml);
         }
@@ -332,13 +367,15 @@ namespace SonySortTool
             FillList(r.Moved);
             var lines = new List<string>();
             bool verified = r.VerifyFailed == 0 && r.Verified == r.Moved.Count;
-            bool problem = !verified || r.Skipped > 0 || r.Failed > 0 || r.XmlTrashFailed > 0 || r.RenameFailed > 0 || r.RenamedExisting.Count > 0 || r.TrashFailed.Count > 0;
+            bool problem = !verified || r.Skipped > 0 || r.Failed > 0 || r.XmlTrashFailed > 0 || r.RenameFailed > 0 || r.RenamedExisting.Count > 0 || r.TrashFailed.Count > 0
+                           || r.LiftBlocked.Count > 0 || r.LiftFailed.Count > 0;
             if (!verified) lines.Add(string.Format("확인 결과 {0}개 파일이 제자리에 없거나 크기가 다릅니다. [폴더 열기]로 확인해 주세요.", r.VerifyFailed));
             if (r.Skipped > 0) lines.Add(string.Format("같은 이름의 파일이 이미 있어 {0}개는 그대로 뒀습니다.", r.Skipped));
             if (r.Failed > 0)  lines.Add(string.Format("{0}개는 옮기지 못했습니다. 다른 프로그램(Premiere, 동기화 등)이 쓰고 있을 수 있습니다.", r.Failed));
             foreach (var renamed in r.RenamedExisting)
                 lines.Add("기존 폴더에 합치면서 용량이 바뀌었습니다: " + renamed + "  (이미 Premiere로 가져왔다면 링크를 다시 연결해야 합니다)");
             if (r.RenameFailed > 0) lines.Add(string.Format("폴더 {0}개는 이름에 용량을 붙이지 못했습니다 (탐색기·동기화 프로그램이 사용 중이거나 같은 이름이 있음).", r.RenameFailed));
+            AddLiftResult(lines);
             if (delXml && r.XmlTrashed > 0) lines.Add(string.Format("XML {0}개는 휴지통으로 보냈습니다.", r.XmlTrashed));
             if (r.XmlTrashFailed > 0) lines.Add(string.Format("XML {0}개는 휴지통으로 보내지 못했습니다.", r.XmlTrashFailed));
             if (!delXml) { int moved = r.Moved.Count(x => x.Kind == Kind.Xml); if (moved > 0) lines.Add(string.Format("XML {0}개는 날짜별 XML 폴더에 모았습니다.", moved)); }
@@ -364,6 +401,20 @@ namespace SonySortTool
             status.Text = r.Moved.Count == 0 ? "옮긴 파일이 없습니다."
                         : verified ? string.Format("✔ 정리를 마쳤습니다 — 날짜 폴더 {0}개", r.Moved.Select(x => x.Day).Distinct().Count())
                         : string.Format("정리를 마쳤지만 {0}개는 확인되지 않았습니다.", r.VerifyFailed);
+        }
+
+        // 날짜 폴더를 복사한 폴더 밖으로 꺼낸 결과
+        void AddLiftResult(List<string> lines)
+        {
+            var r = lastRun;
+            string outside = PlaceName(Path.GetDirectoryName(r.Root) ?? r.Root), root = PlaceName(r.Root);
+            if (r.Lifted.Count > 0)
+                lines.Add(string.Format("날짜 폴더 {0}개를 '{1}' 폴더로 꺼냈습니다. ", r.Lifted.Count, outside) +
+                          string.Format(r.RootRemoved ? "빈 '{0}' 폴더는 지웠습니다." : "'{0}' 폴더는 비지 않아 그대로 뒀습니다.", root));
+            if (r.LiftBlocked.Count > 0)
+                lines.Add(string.Format("'{0}' 폴더에 같은 이름이 있어 꺼내지 않았습니다: {1}", outside, string.Join(", ", r.LiftBlocked)));
+            if (r.LiftFailed.Count > 0)
+                lines.Add(string.Format("꺼내지 못한 날짜 폴더: {0}  (다른 프로그램이 사용 중이거나 '{1}' 폴더에 쓸 수 없음)", string.Join(", ", r.LiftFailed), outside));
         }
 
         async void UndoClick(object sender, EventArgs e)
@@ -392,7 +443,7 @@ namespace SonySortTool
             busy = on;
             UseWaitCursor = on;
             drop.Pick.Enabled = !on;
-            xmlBox.Enabled = sizeBox.Enabled = cardBox.Enabled = !on;
+            xmlBox.Enabled = sizeBox.Enabled = liftBox.Enabled = cardBox.Enabled = !on;
             status.ForeColor = Theme.Muted;
             if (on) { runButton.Enabled = false; undoButton.Enabled = false; openButton.Enabled = false; }
             else { undoButton.Enabled = true; openButton.Enabled = true; }
@@ -640,7 +691,7 @@ namespace SonySortTool
             var stack = new Stack(this, pad, w - pad * 2, pad);
             stack.Add(head, Theme.S(52), Theme.S(16));
             stack.Text("소니 카메라로 찍은 영상(MP4·프록시·XML)과 사진(JPG·ARW·HIF)을 촬영일별 폴더로 정리하는 무료 프로그램입니다.", Font, Theme.Body, Theme.S(10));
-            stack.Text("· 촬영일은 영상마다 붙어 있는 XML의 촬영 시작 시각으로 정합니다\n· 넣은 폴더 안에서 옮기기만 합니다 (되돌리기 가능)\n· 인터넷에 연결하지 않으며, 어떤 정보도 수집하지 않습니다",
+            stack.Text("· 촬영일은 영상마다 붙어 있는 XML의 촬영 시작 시각으로 정합니다\n· 영상·사진을 지우지 않고 옮기기만 합니다 (되돌리기 가능)\n· 인터넷에 연결하지 않으며, 어떤 정보도 수집하지 않습니다",
                        Font, Theme.Muted, Theme.S(16));
             Link(stack, "만든 사람", "이중필름 (유튜브)", Product.Channel);
             Link(stack, "문의·오류 제보", Product.Contact, "mailto:" + Product.Contact);

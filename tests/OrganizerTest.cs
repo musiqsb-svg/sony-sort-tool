@@ -40,6 +40,7 @@ namespace SonySortTool
                     DeleteXml(); KeepXml(); XmlOnlyNoCardCleanup(); OldLayoutNoProxy(); Midnight();
                     SecondCardSameNames(); LooseFiles(); M4rootDropped(); AvchdLeftover(); MxfLeftover(); CustomTitle(); SizeFormat(); Guards();
                     JunkLeftovers(); EmptyDcimOptionOff(); LockedFolder(); PrivateContents();
+                    LiftOut(); LiftOutBlocked(); LiftOutWhileOpen();
                 }
             } finally {
                 try { Directory.Delete(temp, true); } catch (Exception) { }
@@ -96,7 +97,7 @@ namespace SonySortTool
             Check(s.Unhandled.Count == 0 && s.Conflicts == 0, "그대로 둘 파일·같은 이름 없음");
 
             recycled = 0;
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             Check(r.Moved.Count == 14 && r.Failed == 0 && r.Skipped == 0, "14개 옮김 (영상 6 · 프록시 5 · 사진 3)");
             Check(r.XmlTrashed == 5 && r.XmlTrashFailed == 0, "XML 5개 휴지통");
             Check(r.Verified == 14 && r.VerifyFailed == 0, "정리 후 확인 14개");
@@ -121,7 +122,7 @@ namespace SonySortTool
             string root = SonyCard("keep");
             var before = Snapshot(root);
             var s = Organizer.Scan(root);
-            var r = Organizer.Run(s, false, true, true, null);
+            var r = Organizer.Run(s, false, true, true, false, null);
             Check(r.Moved.Count == 19 && r.XmlTrashed == 0, "19개 옮김 (XML 5개 포함)");
             Check(Exists(root, @"261003_DATA_1M\261003_XML\C0561M01.XML") && Exists(root, @"261004_DATA_1M\261004_XML\C0565M01.XML"), "XML → 날짜별 XML 폴더");
             Check(!Directory.EnumerateFiles(Path.Combine(root, "261003_DATA_1M", "261003_Footage"), "*.XML").Any(), "Footage에는 XML 없음");
@@ -137,7 +138,7 @@ namespace SonySortTool
             Console.WriteLine("[XML 지우기 · 카드 관리 파일은 그대로]");
             string root = SonyCard("xmlonly");
             recycled = 0;
-            var r = Organizer.Run(Organizer.Scan(root), true, false, true, null);
+            var r = Organizer.Run(Organizer.Scan(root), true, false, true, false, null);
             Check(r.XmlTrashed == 5 && recycled == 5 && r.Trashed.Count == 0, "XML 5개만 휴지통");
             Check(Directory.Exists(Path.Combine(root, @"M4ROOT\THMBNL")) && Directory.Exists(Path.Combine(root, "PRIVATE")), "카드 관리 폴더는 그대로");
             Check(!Directory.Exists(Path.Combine(root, @"M4ROOT\CLIP")) && !Directory.Exists(Path.Combine(root, @"M4ROOT\SUB")), "비게 된 CLIP·SUB 정리");
@@ -156,7 +157,7 @@ namespace SonySortTool
             Touch(Path.Combine(root, @"DCIM\100MSDCF"), "DSC00100.ARW", new DateTime(2026, 9, 30, 12, 0, 0));
             var s = Organizer.Scan(root);
             Check(s.Count(Kind.Footage) == 1 && s.NoProxy.Count == 0, "프록시를 안 쓴 카드는 '프록시 없음' 알림 안 함");
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             Check(Exists(root, @"260930_DATA_1M\260930_Footage\C0100.MP4") && Exists(root, @"260930_DATA_1M\260930_Photo\arw\DSC00100.ARW"), "PRIVATE\\M4ROOT에서도 정리");
             Check(r.Trashed.SequenceEqual(new[] { "PRIVATE" }), "PRIVATE 통째로 휴지통");
         }
@@ -189,11 +190,11 @@ namespace SonySortTool
                 Touch(Path.Combine(root, @"M4ROOT\THMBNL"), "C0001T01.JPG");
             };
             card("A");
-            Organizer.Run(Organizer.Scan(root), true, true, true, null);
+            Organizer.Run(Organizer.Scan(root), true, true, true, false, null);
             card("B");
             var s = Organizer.Scan(root);
             Check(s.Conflicts == 3 && s.Days["261010"].Existed, "같은 이름 3개 미리 알림 (기존 261010 폴더)");
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             Check(r.Skipped == 3 && r.Moved.Count == 0 && r.XmlTrashed == 0, "3개 건너뜀 · XML은 지우지 않음");
             Check(r.Kept.Contains("M4ROOT") && Exists(root, @"M4ROOT\CLIP\C0001M01.XML"), "정리 못 한 영상이 남은 M4ROOT와 XML은 그대로");
         }
@@ -211,7 +212,7 @@ namespace SonySortTool
             var s = Organizer.Scan(root);
             Check(s.Count(Kind.Footage) == 1 && s.Count(Kind.Proxy) == 1 && s.Count(Kind.Xml) == 1 && s.Count(Kind.Arw) == 1, "소니 영상·프록시·XML·ARW만");
             Check(s.Unhandled.Count == 2, "소니가 아닌 MP4·JPG는 그대로: " + s.Unhandled.Count);
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             Check(Exists(root, @"261012_DATA_1M\261012_Proxy\C0100_Proxy.MP4") && Exists(root, "phone_video.mp4"), "넣은 폴더 안에 날짜 폴더 · 다른 파일은 제자리");
         }
 
@@ -220,7 +221,7 @@ namespace SonySortTool
         {
             Console.WriteLine("[M4ROOT 폴더를 넣음]");
             string root = Path.Combine(SonyCard("m4"), "M4ROOT");
-            var r = Organizer.Run(Organizer.Scan(root), true, true, true, null);
+            var r = Organizer.Run(Organizer.Scan(root), true, true, true, false, null);
             Check(r.Moved.Count == 11 && r.XmlTrashed == 5, "영상 6 · 프록시 5 옮기고 XML 5개 휴지통");
             var left = Directory.GetFileSystemEntries(root).Select(Path.GetFileName).OrderBy(x => x).ToList();
             Check(left.SequenceEqual(new[] { "261003_DATA_1M", "261004_DATA_1M" }), "M4ROOT 안에는 날짜 폴더만: " + string.Join(", ", left));
@@ -237,7 +238,7 @@ namespace SonySortTool
             Touch(Path.Combine(root, @"PRIVATE\AVCHD\BDMV\STREAM"), "00000.MTS", t);
             var s = Organizer.Scan(root);
             Check(s.Unhandled.Count == 1 && s.Unhandled[0].EndsWith("00000.MTS"), "MTS는 정리 규칙 없는 파일로 알림");
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             Check(r.Kept.Contains("PRIVATE") && Exists(root, @"PRIVATE\AVCHD\BDMV\STREAM\00000.MTS"), "MTS가 든 PRIVATE는 남김");
         }
 
@@ -257,7 +258,7 @@ namespace SonySortTool
             var s = Organizer.Scan(root);
             Check(s.Count(Kind.Footage) == 1 && s.Count(Kind.Proxy) == 1 && s.NoProxy.Count == 0, "M4ROOT 원본 영상·프록시만 정리 대상");
             Check(s.Unhandled.Count == 4, "MXF 2개와 그 프록시 2개는 정리 규칙 없는 파일로 알림: " + s.Unhandled.Count);
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             Check(Exists(root, @"261016_DATA_1M\261016_Proxy\C0001_Proxy.MP4"), "M4ROOT 프록시는 정리");
             Check(Exists(root, @"PRIVATE\XDROOT\Sub\C0001S03.MP4") && Exists(root, @"A001\Sub\A001C002_261016ABS03.mp4"), "MXF의 프록시는 제자리");
         }
@@ -311,7 +312,7 @@ namespace SonySortTool
             Touch(Path.Combine(root, @"DCIM\MISC"), ".dropbox.device");       // 실제로 남았던 경우 (261017)
             var s = Organizer.Scan(root);
             Check(s.Count(Kind.Footage) == 6 && s.Count(Kind.Jpg) == 1 && s.Unhandled.Count == 0, "._C0561.MP4·@eaDir 썸네일은 영상·사진으로 세지 않음");
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             var left = Directory.GetFileSystemEntries(root).Select(Path.GetFileName).OrderBy(x => x).ToList();
             Check(left.SequenceEqual(new[] { "261003_DATA_1M", "261004_DATA_1M" }), "날짜 폴더만 남음: " + string.Join(", ", left));
             Check(r.Kept.Count == 0 && r.TrashFailed.Count == 0, "남긴 폴더 없음");
@@ -326,7 +327,7 @@ namespace SonySortTool
             Directory.CreateDirectory(Path.Combine(root, @"DCIM\100MSDCF"));
             Directory.CreateDirectory(Path.Combine(root, @"DCIM\101MSDCF"));
             recycled = 0;
-            var r = Organizer.Run(Organizer.Scan(root), true, false, true, null);
+            var r = Organizer.Run(Organizer.Scan(root), true, false, true, false, null);
             Check(!Directory.Exists(Path.Combine(root, "DCIM")), "파일 없는 DCIM은 지움");
             Check(Directory.Exists(Path.Combine(root, "M4ROOT")) && Directory.Exists(Path.Combine(root, "SONY")) && r.Trashed.Count == 0, "M4ROOT·SONY는 그대로");
         }
@@ -337,7 +338,7 @@ namespace SonySortTool
             Console.WriteLine("[탐색기가 카드 폴더를 열고 있음]");
             string root = SonyCard("locked");
             using (var h = CreateFile(Path.Combine(root, @"M4ROOT\THMBNL"), 0x1, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
-                var r = Organizer.Run(Organizer.Scan(root), true, true, true, null);
+                var r = Organizer.Run(Organizer.Scan(root), true, true, true, false, null);
                 Check(r.TrashFailed.SequenceEqual(new[] { "M4ROOT" }) && !r.Kept.Contains("M4ROOT"), "M4ROOT는 '휴지통으로 보내지 못함': " + string.Join(",", r.TrashFailed));
                 Check(r.XmlTrashed == 5 && r.XmlTrashFailed == 0, "M4ROOT 안의 XML 5개는 따로 휴지통");
                 Check(!Directory.Exists(Path.Combine(root, @"M4ROOT\CLIP")), "비게 된 CLIP은 정리");
@@ -346,7 +347,7 @@ namespace SonySortTool
             // 모르는 파일이 든 폴더는 남기고, 결과에 그 파일을 이유로 보여 줌
             string other = SonyCard("unknown");
             Touch(Path.Combine(other, @"PRIVATE\DATABASE"), "DATABASE.DB");
-            var k = Organizer.Run(Organizer.Scan(other), true, true, true, null);
+            var k = Organizer.Run(Organizer.Scan(other), true, true, true, false, null);
             string why;
             Check(k.Kept.Contains("PRIVATE") && k.KeptBecause.TryGetValue("PRIVATE", out why) && why == @"DATABASE\DATABASE.DB", "PRIVATE는 남기고 이유 = DATABASE\\DATABASE.DB");
         }
@@ -363,15 +364,77 @@ namespace SonySortTool
             Touch(Path.Combine(root, @"M4ROOT\SUB"), "C0001S03.MP4", t);
             Touch(Path.Combine(root, "M4ROOT"), "MEDIAPRO.XML");
             Touch(Path.Combine(root, "DATABASE"), "DATABASE.BIN");
-            var r = Organizer.Run(Organizer.Scan(root), true, true, true, null);
+            var r = Organizer.Run(Organizer.Scan(root), true, true, true, false, null);
             var left = Directory.GetFileSystemEntries(root).Select(Path.GetFileName).ToList();
             Check(left.SequenceEqual(new[] { "261017_DATA_1M" }) && r.Trashed.Contains("DATABASE"), "날짜 폴더만 남음 (DATABASE 휴지통): " + string.Join(", ", left));
 
             string loose = Dir("loosedb");
             Touch(loose, "C0002.MP4", t); Xml(loose, "C0002", t, false);
             Touch(Path.Combine(loose, "DATABASE"), "DATABASE.BIN");
-            Organizer.Run(Organizer.Scan(loose), true, true, true, null);
+            Organizer.Run(Organizer.Scan(loose), true, true, true, false, null);
             Check(Exists(loose, @"DATABASE\DATABASE.BIN"), "소니 카드가 아닌 폴더의 DATABASE는 그대로");
+        }
+
+        // 날짜 폴더를 복사한 폴더 밖으로 꺼내기: 새 폴더\261003_DATA_1M → 새 폴더 옆. 빈 새 폴더는 지우고, 되돌리면 원래대로
+        static void LiftOut()
+        {
+            Console.WriteLine("[날짜 폴더를 복사한 폴더 밖으로 꺼내기]");
+            string root = SonyCard(@"lift\새 폴더"), outside = Path.GetDirectoryName(root);
+            Touch(root, "Thumbs.db");
+            var before = Snapshot(root);
+            string cwd = Environment.CurrentDirectory;
+            Environment.CurrentDirectory = root;   // 폴더 바탕에서 우클릭으로 연 경우: 프로그램이 복사한 폴더를 현재 폴더로 잡고 있음
+            try {
+                var r = Organizer.Run(Organizer.Scan(root), true, true, true, true, null);
+                Check(r.Lifted.SequenceEqual(new[] { "261003_DATA_1M", "261004_DATA_1M" }) && r.LiftBlocked.Count == 0 && r.LiftFailed.Count == 0,
+                      "날짜 폴더 2개를 꺼냄: " + string.Join(", ", r.Lifted));
+                Check(Exists(outside, @"261003_DATA_1M\261003_Footage\C0561.MP4") && Exists(outside, @"261004_DATA_1M\261004_Photo\arw\DSC09566.ARW"), "복사한 폴더 옆에 날짜 폴더");
+                Check(r.FinalDirs["261003"] == Path.Combine(outside, "261003_DATA_1M") && r.Renamed.Count == 2, "용량 붙이기와 꺼내기를 폴더마다 한 번에");
+                Check(r.RootRemoved && !Directory.Exists(root), "빈 복사한 폴더는 지움 (Thumbs.db만 남은 경우 포함)");
+                Check(r.Verified == 14 && r.VerifyFailed == 0, "정리 후 확인: 꺼낸 위치에서 14개");
+
+                var u = Organizer.Undo(r);
+                var left = Directory.GetFileSystemEntries(outside).Select(Path.GetFileName).ToList();
+                Check(u.Restored == 14 && u.Failed == 0 && left.SequenceEqual(new[] { "새 폴더" }), "되돌리면 밖에 날짜 폴더가 남지 않음: " + string.Join(", ", left));
+                var after = Snapshot(root);
+                Check(before.Where(p => !p.EndsWith(".XML") && IsMedia(p)).All(after.Contains), "되돌리면 영상·프록시·사진이 복사한 폴더의 원래 자리로");
+            } finally { Environment.CurrentDirectory = cwd; }
+        }
+
+        // 꺼내지 않는 경우: 밖에 같은 이름이 있으면 그 날짜 폴더는 그대로. 남은 파일이 있으면 복사한 폴더를 지우지 않음
+        static void LiftOutBlocked()
+        {
+            Console.WriteLine("[꺼내기 · 밖에 같은 이름 · 남은 파일]");
+            string root = SonyCard(@"liftblocked\새 폴더"), outside = Path.GetDirectoryName(root);
+            Touch(Path.Combine(root, @"PRIVATE\AVCHD\BDMV\STREAM"), "00000.MTS");   // 정리 규칙이 없는 영상 → PRIVATE가 복사한 폴더에 남음
+            Touch(Path.Combine(outside, "261003_DATA_1M"), "다른 카드.txt");        // 밖에 같은 이름의 폴더
+            var r = Organizer.Run(Organizer.Scan(root), true, true, true, true, null);
+            Check(r.Lifted.SequenceEqual(new[] { "261004_DATA_1M" }) && r.LiftBlocked.SequenceEqual(new[] { "261003_DATA_1M" }) && r.LiftFailed.Count == 0,
+                  "같은 이름이 없는 날짜 폴더만 꺼냄");
+            Check(Exists(root, @"261003_DATA_1M\261003_Footage\C0561.MP4") &&
+                  Directory.GetFileSystemEntries(Path.Combine(outside, "261003_DATA_1M")).Length == 1, "밖의 같은 이름 폴더에 합치지 않고 제자리에 둠");
+            Check(!r.RootRemoved && Exists(root, @"PRIVATE\AVCHD\BDMV\STREAM\00000.MTS"), "남은 파일이 있는 복사한 폴더는 그대로");
+            Check(r.Verified == 14 && r.VerifyFailed == 0, "정리 후 확인 14개 (꺼낸 폴더 · 제자리 폴더)");
+            var u = Organizer.Undo(r);
+            Check(u.Restored == 14 && Exists(root, @"M4ROOT\CLIP\C0564.MP4") && !Directory.Exists(Path.Combine(outside, "261004_DATA_1M")) &&
+                  Exists(outside, @"261003_DATA_1M\다른 카드.txt"), "되돌리면 원래대로 · 밖에 있던 폴더는 그대로");
+        }
+
+        // 탐색기 창이 복사한 폴더를 열고 있어도 날짜 폴더를 꺼내고 빈 폴더를 지움. 용량을 붙이지 않으면 이름은 그대로
+        static void LiftOutWhileOpen()
+        {
+            Console.WriteLine("[꺼내기 · 탐색기가 복사한 폴더를 열고 있음]");
+            string root = SonyCard(@"liftopen\새 폴더"), outside = Path.GetDirectoryName(root);
+            RunResult r;
+            using (var h = CreateFile(root, 0x1, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+                r = Organizer.Run(Organizer.Scan(root), true, true, false, true, null);
+                Check(r.Lifted.SequenceEqual(new[] { "261003_DATA", "261004_DATA" }) && Exists(outside, @"261004_DATA\261004_Proxy\C0564_Proxy.MP4"),
+                      "날짜 폴더를 꺼냄 (이름 그대로 261003_DATA · 261004_DATA)");
+                Check(r.RootRemoved && r.Verified == 14, "복사한 폴더 지움 · 확인 14개");
+            }
+            Check(!Directory.Exists(root), "탐색기가 놓으면 복사한 폴더가 남지 않음");
+            var u = Organizer.Undo(r);
+            Check(u.Restored == 14 && Exists(root, @"M4ROOT\SUB\C0564S03.MP4") && !Directory.Exists(Path.Combine(outside, "261004_DATA")), "되돌리면 원래대로");
         }
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -399,7 +462,7 @@ namespace SonySortTool
                     g.Count(x => x.Kind == Kind.Footage), g.Count(x => x.Kind == Kind.Proxy), g.Count(x => x.Kind == Kind.Xml),
                     g.Count(x => x.Kind == Kind.Jpg || x.Kind == Kind.Arw || x.Kind == Kind.Hif)));
             Console.WriteLine("    프록시 없는 원본: " + string.Join(", ", s.NoProxy) + "   그대로 둘 파일: " + s.Unhandled.Count + "   같은 이름: " + s.Conflicts);
-            var r = Organizer.Run(s, true, true, true, null);
+            var r = Organizer.Run(s, true, true, true, false, null);
             Console.WriteLine(string.Format("    옮김 {0} · XML 휴지통 {1} · 카드 폴더 휴지통 {2} · 확인 {3}/{4}",
                 r.Moved.Count, r.XmlTrashed, string.Join(",", r.Trashed), r.Verified, r.Moved.Count));
             Console.WriteLine("    정리 후 맨 위: " + string.Join(", ", Directory.GetFileSystemEntries(root).Select(Path.GetFileName)));

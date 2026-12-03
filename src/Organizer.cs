@@ -20,6 +20,8 @@
 //  공통
 //  - 파일은 넣은 폴더 안에서 옮기기만 함 → 되돌리기 가능. 같은 이름이 있으면 덮어쓰지 않고 건너뜀
 //  - (옵션) 날짜 폴더 이름 끝에 용량 261004_DATA_26G · 같은 날짜 폴더가 이미 있으면 합치고 갱신
+//  - (옵션) 정리 후 날짜 폴더를 복사한 폴더 밖(바로 위 폴더)으로 꺼냄:  새 폴더\261004_DATA → 새 폴더 옆의 261004_DATA
+//    밖에 같은 이름이 있으면 꺼내지 않음. 꺼낸 뒤 복사한 폴더가 비면 지움. 되돌리기 가능
 //  - 정리 후 옮긴 파일이 모두 제자리에 같은 크기로 있는지 확인
 //  - 탐색기·Mac·NAS가 만드는 찌꺼기(Thumbs.db, desktop.ini, ._*, .DS_Store, @eaDir 등)는 정리 대상도 아니고
 //    폴더를 남기는 이유도 아님 → 이것만 남은 카드 폴더(DCIM 등)는 함께 정리
@@ -85,9 +87,14 @@ namespace SonySortTool
         public Dictionary<string, string> KeptBecause = new Dictionary<string, string>();  // 남겨둔 폴더 → 이유가 된 파일 (예: DCIM → 100MSDCF\IMG_0001.MOV)
         public List<string> TrashFailed = new List<string>();  // 휴지통으로 보내지 못한 카드 관리 폴더 (다른 프로그램이 사용 중 등)
         public Dictionary<string, string> FinalNames = new Dictionary<string, string>();
+        public Dictionary<string, string> FinalDirs = new Dictionary<string, string>();    // 날짜 → 최종 폴더 경로 (밖으로 꺼냈으면 복사한 폴더의 위 폴더 안)
         public List<KeyValuePair<string, string>> Renamed = new List<KeyValuePair<string, string>>();
         public List<string> RenamedExisting = new List<string>();
         public int RenameFailed;
+        public List<string> Lifted = new List<string>();        // 복사한 폴더 밖으로 꺼낸 날짜 폴더
+        public List<string> LiftBlocked = new List<string>();   // 밖에 같은 이름이 있어 꺼내지 않은 날짜 폴더
+        public List<string> LiftFailed = new List<string>();    // 꺼내지 못한 날짜 폴더 (다른 프로그램이 사용 중 등)
+        public bool RootRemoved;                                // 날짜 폴더를 꺼낸 뒤 비어서 지운 복사한 폴더
         public int Verified, VerifyFailed;
         public long VerifiedBytes;
     }
@@ -353,7 +360,7 @@ namespace SonySortTool
         }
 
         // ── 정리 ──────────────────────────────────────────────────
-        public static RunResult Run(ScanResult scan, bool deleteXml, bool trashCard, bool addSize, IProgress<int> progress)
+        public static RunResult Run(ScanResult scan, bool deleteXml, bool trashCard, bool addSize, bool liftOut, IProgress<int> progress)
         {
             var r = new RunResult { Root = scan.Root };
             var emptied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -414,24 +421,46 @@ namespace SonySortTool
             // 4) XML·카드 폴더를 보내고 비게 된 폴더 정리
             foreach (var d in emptied.OrderByDescending(x => x.Length)) RemoveEmptyUp(d, scan.Root);
 
-            // 5) 날짜 폴더 이름 끝에 용량 (이번에 파일을 넣은 폴더만)
-            foreach (var df in scan.Days.Values) {
-                r.FinalNames[df.Day] = df.Name;
-                if (!addSize || !r.Moved.Any(x => x.Day == df.Day)) continue;
+            // 5) 날짜 폴더 이름 끝에 용량 · 복사한 폴더 밖으로 꺼내기 (이번에 파일을 넣은 폴더만. 둘 다 하면 한 번에 옮김)
+            string outside = liftOut ? Path.GetDirectoryName(scan.Root) : null;
+            foreach (var df in scan.Days.Values.OrderBy(d => d.Day)) {
                 string from = Path.Combine(scan.Root, df.Name);
-                string name = SizedName(df.Day, FolderBytes(from));
-                if (name.Equals(df.Name, Ic)) continue;
+                r.FinalNames[df.Day] = df.Name;
+                r.FinalDirs[df.Day] = from;
+                if (!r.Moved.Any(x => x.Day == df.Day)) continue;
+                string name = addSize ? SizedName(df.Day, FolderBytes(from)) : df.Name;
                 string to = Path.Combine(scan.Root, name);
-                if (Directory.Exists(to) || !TryRenameDir(from, to)) { r.RenameFailed++; continue; }
-                r.Renamed.Add(new KeyValuePair<string, string>(from, to));
-                r.FinalNames[df.Day] = name;
-                if (df.Existed) r.RenamedExisting.Add(df.Name + " → " + name);
+                bool rename = !name.Equals(df.Name, Ic), lifted = false, blocked = false;
+                if (outside != null) {
+                    // 밖에 같은 이름이 있으면 꺼내지 않음 (덮어쓰지도 합치지도 않음)
+                    string up = Path.Combine(outside, name);
+                    blocked = Directory.Exists(up) || File.Exists(up);
+                    if (!blocked && TryRenameDir(from, up)) { to = up; lifted = true; }
+                }
+                // 꺼내지 못했으면 제자리에서 이름만
+                if (!lifted && rename && (Directory.Exists(to) || !TryRenameDir(from, to))) { r.RenameFailed++; rename = false; }
+                if (lifted || rename) {
+                    r.Renamed.Add(new KeyValuePair<string, string>(from, to));
+                    r.FinalNames[df.Day] = name;
+                    r.FinalDirs[df.Day] = to;
+                    if (rename && df.Existed) r.RenamedExisting.Add(df.Name + " → " + name);
+                }
+                if (lifted) r.Lifted.Add(name);
+                else if (blocked) r.LiftBlocked.Add(r.FinalNames[df.Day]);
+                else if (outside != null) r.LiftFailed.Add(r.FinalNames[df.Day]);
+            }
+
+            // 날짜 폴더를 꺼낸 뒤 복사한 폴더가 비었으면 지움 (찌꺼기만 남은 경우 포함. 다른 파일·폴더가 있으면 남김)
+            if (r.Lifted.Count > 0) {
+                // 이 프로그램이 복사한 폴더를 현재 폴더로 잡고 있으면 지울 수 없음 (폴더 바탕에서 우클릭으로 연 경우)
+                try { if (IsUnder(Environment.CurrentDirectory, scan.Root)) Environment.CurrentDirectory = Path.GetTempPath(); } catch (Exception) { }
+                r.RootRemoved = RemoveIfEmpty(scan.Root, scan.Root);
             }
 
             // 6) 확인: 옮긴 파일이 모두 제자리에 같은 크기로 있는지
             foreach (var it in r.Moved) {
                 string oldDir = Path.Combine(scan.Root, scan.Days[it.Day].Name);
-                it.Final = Path.Combine(scan.Root, r.FinalNames[it.Day], it.Dest.Substring(oldDir.Length + 1));
+                it.Final = Path.Combine(r.FinalDirs[it.Day], it.Dest.Substring(oldDir.Length + 1));
                 var fi = new FileInfo(it.Final);
                 if (fi.Exists && fi.Length == it.Size) { r.Verified++; r.VerifiedBytes += it.Size; }
                 else r.VerifyFailed++;
@@ -512,18 +541,24 @@ namespace SonySortTool
         static void RemoveEmptyUp(string dir, string root)
         {
             while (!string.IsNullOrEmpty(dir) && IsUnder(dir, root) && !dir.TrimEnd('\\').Equals(root.TrimEnd('\\'), Ic)) {
-                try {
-                    if (!Directory.Exists(dir)) { dir = Path.GetDirectoryName(dir); continue; }
-                    var entries = new DirectoryInfo(dir).GetFileSystemInfos();
-                    if (!entries.All(e => e is FileInfo ? IsJunkFile(e.Name) : JunkDirs.Contains(e.Name))) return;
-                    foreach (var e in entries) {
-                        if (e is FileInfo) DeleteJunk(e.FullName);
-                        else if (!RemoveHollow(e.FullName, root)) return;
-                    }
-                    Directory.Delete(dir);
-                } catch (Exception) { return; }
+                if (Directory.Exists(dir) && !RemoveIfEmpty(dir, root)) return;
                 dir = Path.GetDirectoryName(dir);
             }
+        }
+
+        // 비었거나 찌꺼기만 남은 폴더면 지움. 지웠으면 true (다른 파일·폴더가 하나라도 있으면 그대로 둠)
+        static bool RemoveIfEmpty(string dir, string root)
+        {
+            try {
+                var entries = new DirectoryInfo(dir).GetFileSystemInfos();
+                if (!entries.All(e => e is FileInfo ? IsJunkFile(e.Name) : JunkDirs.Contains(e.Name))) return false;
+                foreach (var e in entries) {
+                    if (e is FileInfo) DeleteJunk(e.FullName);
+                    else if (!RemoveHollow(e.FullName, root)) return false;
+                }
+                Directory.Delete(dir);
+                return true;
+            } catch (Exception) { return false; }
         }
 
         // 폴더 안 모든 파일 용량 합계 (내용은 읽지 않음)
@@ -565,6 +600,10 @@ namespace SonySortTool
         {
             var u = new UndoResult();
             var emptied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string outside = Path.GetDirectoryName(run.Root);
+            // 날짜 폴더를 꺼내면서 지운 복사한 폴더를 다시 만듦 (날짜 폴더가 돌아올 자리)
+            if (run.RootRemoved) try { Directory.CreateDirectory(run.Root); } catch (Exception) { }
+            // 밖으로 꺼낸 폴더·용량을 붙인 폴더 이름부터 원래대로
             for (int i = run.Renamed.Count - 1; i >= 0; i--) TryRenameDir(run.Renamed[i].Value, run.Renamed[i].Key);
             for (int i = run.Moved.Count - 1; i >= 0; i--) {
                 var m = run.Moved[i];
@@ -578,7 +617,8 @@ namespace SonySortTool
                     } else u.Failed++;
                 } catch (Exception) { u.Failed++; }
             }
-            foreach (var d in emptied.OrderByDescending(x => x.Length)) RemoveEmptyUp(d, run.Root);
+            // 꺼낸 폴더를 제자리로 되돌리지 못했으면 파일은 밖에서 돌아옴 → 비게 된 밖의 날짜 폴더도 정리
+            foreach (var d in emptied.OrderByDescending(x => x.Length)) RemoveEmptyUp(d, IsUnder(d, run.Root) ? run.Root : outside);
             NotifyExplorer(run.Root, run.Renamed.Select(p => new KeyValuePair<string, string>(p.Value, p.Key)));
             return u;
         }
@@ -625,6 +665,8 @@ namespace SonySortTool
             try {
                 foreach (var p in renamed) SHChangeNotify(0x00020000, 0x0005, p.Key, p.Value);   // SHCNE_RENAMEFOLDER, SHCNF_PATHW
                 SHChangeNotify(0x00001000, 0x3005, root, null);                                 // SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT
+                string outside = Path.GetDirectoryName(root);                                   // 날짜 폴더를 꺼냈거나 복사한 폴더를 지웠으면 위 폴더도
+                if (outside != null && renamed.Any(p => !IsUnder(p.Key, root) || !IsUnder(p.Value, root))) SHChangeNotify(0x00001000, 0x3005, outside, null);
             } catch (Exception) { }
         }
 

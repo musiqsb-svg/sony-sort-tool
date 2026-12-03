@@ -9,6 +9,7 @@ namespace SonySortTool
         public bool DeleteXml = true;   // XML(카메라 메타데이터)을 휴지통으로. 끄면 날짜별 XML 폴더로
         public bool AddSize   = true;   // 날짜 폴더 이름 끝에 용량 (261004_DATA_26G)
         public bool TrashCard = true;   // 정리 후 카드 관리 파일(썸네일·카드 정보)을 휴지통으로
+        public bool LiftOut   = false;  // 정리 후 날짜 폴더를 복사한 폴더 밖(바로 위 폴더)으로 꺼냄
 
         static string FilePath
         {
@@ -27,6 +28,7 @@ namespace SonySortTool
                         case "DeleteXml": s.DeleteXml = on; break;
                         case "AddSize":   s.AddSize   = on; break;
                         case "TrashCard": s.TrashCard = on; break;
+                        case "LiftOut":   s.LiftOut   = on; break;
                     }
                 }
             } catch (Exception) { }
@@ -40,7 +42,8 @@ namespace SonySortTool
                 File.WriteAllText(FilePath,
                     "DeleteXml=" + (DeleteXml ? "1" : "0") + "\r\n" +
                     "AddSize="   + (AddSize   ? "1" : "0") + "\r\n" +
-                    "TrashCard=" + (TrashCard ? "1" : "0") + "\r\n");
+                    "TrashCard=" + (TrashCard ? "1" : "0") + "\r\n" +
+                    "LiftOut="   + (LiftOut   ? "1" : "0") + "\r\n");
             } catch (Exception) { }
         }
     }
