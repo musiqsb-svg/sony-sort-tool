@@ -2,6 +2,7 @@
 #  실제 설치본은 건드리지 않음: /sandbox=<임시 폴더> → 설치 위치·바로가기·설정 폴더는 그 안, 레지스트리는 HKCU\Software\<Id>Sandbox 아래
 #   1) 새로 설치  2) 같은 버전 다시 설치 (설정 유지)  3) 옛 Inno Setup 설치본(1.0, 옛 이름) 위에 업데이트  4) 실행 중이면 막음
 #   5) [설정 › 앱]과 같은 경로(설치 폴더의 Uninstall.exe)로 제거  6) 없는 것을 제거  7) 설치 위치를 바꿔 둔 설치본
+#   8) 업데이트 방식(/update): 실행 중인 프로그램을 닫고, 바꾸고, 다시 엶
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $product = [IO.File]::ReadAllText((Join-Path $repo 'src\Product.cs'))
@@ -115,7 +116,30 @@ try {
     Check ((Test-Path "$custom\$id.exe") -and -not (Test-Path "$app\$id.exe")) '원래 설치 위치에 업데이트'
     Check (-not (Test-Path $deskLink)) '바탕화면 아이콘이 없던 설치본은 그대로 없음'
     Check ((Run $uninstall '/silent', $sb) -eq 0 -and -not (Test-Path $custom)) '그 위치에서 제거'
+
+    Write-Host '[업데이트 방식 (/update): 프로그램의 [업데이트]가 실행]'
+    Reset
+    Check ((Run $setup '/silent', '/nodesktop', $sb) -eq 0) '준비: 바탕화면 아이콘 없이 설치'
+    Set-ItemProperty $ukey 'DisplayVersion' '0.9'                            # 옛 버전이 설치된 것처럼
+    Set-Content "$app\LICENSE.txt" 'old'
+    $running = Start-Process "$app\$id.exe" -PassThru -WindowStyle Minimized
+    Start-Sleep -Milliseconds 1500
+    $update = Start-Process $setup -ArgumentList '/update', $sb -PassThru -WindowStyle Minimized
+    $done = $update.WaitForExit(30000)                                       # 문제가 있으면 설치 화면이 열린 채로 있음
+    if (-not $done) { Stop-Process -Id $update.Id -Force }
+    Check $done '누르지 않아도 업데이트하고 설치 화면을 닫음'
+    Check $running.HasExited '실행 중이던 프로그램을 닫음'
+    Check ((Get-ItemProperty $ukey).DisplayVersion -eq $version -and (Get-Item "$app\LICENSE.txt").Length -gt 100) "새 버전으로 바꿈 ($version)"
+    Check (-not (Test-Path $deskLink) -and (Test-Path $startLink)) '설치 옵션은 그대로 (바탕화면 아이콘 없음)'
+    Start-Sleep -Milliseconds 1500
+    $again = @(Get-Process $id -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$app\$id.exe" })
+    Check ($again.Count -eq 1) '프로그램을 다시 엶'
+    foreach ($p in $again) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
+    if (-not $running.HasExited) { Stop-Process -Id $running.Id -Force; $running.WaitForExit() }
+    Start-Sleep -Milliseconds 500
 } finally {
+    Get-Process $id -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root\*" } | Stop-Process -Force -ErrorAction SilentlyContinue   # 임시 폴더에서 실행한 것만
+    Start-Sleep -Milliseconds 300
     Reset
 }
 Write-Host ($(if ($script:failures -eq 0) { "`n설치·제거 테스트 모두 통과" } else { "`n설치·제거 테스트 실패 $($script:failures)개" }))

@@ -10,6 +10,7 @@
 //  제거: 위 항목과 설정·기록(%LOCALAPPDATA%\SonySortTool)을 지움. 정리한 영상·사진 폴더는 건드리지 않음
 //
 //  명령줄: /silent  창 없이   ·  /nodesktop /nomenu  설치 옵션 끄기
+//          /update  (설치) 프로그램의 [업데이트]가 실행함: 누르지 않아도 바로 업데이트하고 프로그램을 다시 엶. 설치 옵션은 지금 상태 그대로
 //          /sandbox=<폴더>  테스트용: 설치 위치·바로가기·설정 폴더를 그 폴더 안으로, 레지스트리는 HKCU\Software\SonySortToolSandbox 아래로
 //  끝 코드: 0 성공 · 1 실패 · 2 프로그램이 실행 중 · 3 (제거) 설치되어 있지 않음
 using System;
@@ -64,7 +65,7 @@ namespace SonySortTool
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            try { Application.Run(new SetupForm(place)); }
+            try { Application.Run(new SetupForm(place, Installer && Has(args, "/update"))); }
             finally { Setup.DeleteMovedSelf(); }
             return 0;
         }
@@ -386,6 +387,7 @@ namespace SonySortTool
     class SetupForm : Form
     {
         readonly Place place;
+        readonly bool auto;    // /update: 누르지 않아도 바로 업데이트하고 프로그램을 다시 엶
         readonly Panel body;
         readonly Hero hero;
         readonly int pad = Theme.S(32);
@@ -394,9 +396,10 @@ namespace SonySortTool
         static bool Installer { get { return SetupMain.Installer; } }
         static int S(float v) { return Theme.S(v); }
 
-        public SetupForm(Place place)
+        public SetupForm(Place place, bool auto)
         {
             this.place = place;
+            this.auto = auto;
             Text = Product.Name + (Installer ? " 설치" : " 제거");
             Font = Theme.Font(9.75f);
             BackColor = Theme.Surface;
@@ -423,6 +426,7 @@ namespace SonySortTool
             if (Installer) ShowReady(null);
             else if (!place.Installed) ShowNotInstalled();
             else ShowReady(null);
+            if (auto) Shown += (s, e) => MainClick(main, EventArgs.Empty);
         }
 
         int Width0 { get { return ClientSize.Width - pad * 2; } }
@@ -552,7 +556,7 @@ namespace SonySortTool
             busy = true;
             main.Enabled = false;
             if (desktopBox != null) desktopBox.Enabled = menuBox.Enabled = false;
-            main.Text = Installer ? "설치하는 중…" : "제거하는 중…";
+            main.Text = auto ? "업데이트하는 중…" : Installer ? "설치하는 중…" : "제거하는 중…";
             progress.Visible = true;
             progress.Marquee = true;
             UseWaitCursor = true;
@@ -578,7 +582,13 @@ namespace SonySortTool
                                                error + "\n\n백신이나 다른 프로그램이 막았을 수 있습니다. 잠시 뒤 다시 시도해 주세요.");
             else if (left != null && left.Count > 0) ShowProblem("일부를 지우지 못했습니다",
                                                string.Join("\n", left) + "\n\n다른 프로그램이 쓰고 있을 수 있습니다. 다시 시도하거나 직접 지워 주세요.");
+            else if (auto) { StartApp(); Close(); }
             else ShowDone();
+        }
+
+        void StartApp()
+        {
+            try { Process.Start(new ProcessStartInfo(place.Exe) { WorkingDirectory = place.App }); } catch (Exception) { }
         }
 
         // ── 완료 ──
@@ -597,7 +607,7 @@ namespace SonySortTool
                 var close = new PillButton { Text = "닫기" };
                 close.Click += (s, e) => Close();
                 var open = new PillButton { Text = Product.Name + " 시작하기", Primary = true, Font = Theme.Font(10.5f, FontStyle.Bold) };
-                open.Click += (s, e) => { try { Process.Start(new ProcessStartInfo(place.Exe) { WorkingDirectory = place.App }); } catch (Exception) { } Close(); };
+                open.Click += (s, e) => { StartApp(); Close(); };
                 Buttons(st, close, open);
                 AcceptButton = open;
                 CancelButton = close;

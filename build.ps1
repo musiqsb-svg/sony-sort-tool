@@ -3,7 +3,8 @@
 #   dist\Uninstall.exe        제거 프로그램 (배포의 'SONY 타입 정리기 제거.exe' = 설치 폴더의 Uninstall.exe)
 #   dist\Setup.exe            설치 프로그램 (위 두 파일과 라이선스를 안에 담음)
 #   build\OrganizerTest.exe   정리 로직 테스트
-#   -Test    : 빌드 후 테스트 (정리 로직 + 설치·제거. 설치·제거 테스트는 임시 폴더에서만 하고 실제 설치본은 건드리지 않음)
+#   build\UpdaterTest.exe     새 버전 확인·내려받기 테스트 (인터넷 없이. 실제 릴리스로 확인하려면 build\UpdaterTest.exe --online)
+#   -Test    : 빌드 후 테스트 (정리 로직 + 새 버전 확인 + 설치·제거. 설치·제거 테스트는 임시 폴더에서만 하고 실제 설치본은 건드리지 않음)
 #   -Release : 테스트 후 배포 파일까지 (버전은 src\Product.cs 의 Version)
 #     release\SonySortTool-<버전>.zip   ← 이것 하나만 배포. 압축을 풀면:
 #         SONY 타입 정리기 설치.exe · SONY 타입 정리기 제거.exe · 사용 안내.txt
@@ -56,8 +57,9 @@ else { Write-Warning 'assets\art\hero.png 이 없어 설치 화면은 단색 바
 $common = '/nologo', '/codepage:65001', '/optimize+', '/platform:anycpu', '/warn:4', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
           '/win32manifest:src\app.manifest', '/resource:assets\app.ico,app.ico'
 $ui = 'src\Product.cs', 'src\Ui.cs'
+$zipRef = '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll'   # 새 버전 내려받기 (src\Updater.cs)
 
-& $csc @common /target:winexe /out:dist\SonySortTool.exe /win32icon:assets\app.ico @appArt src\*.cs
+& $csc @common @zipRef /target:winexe /out:dist\SonySortTool.exe /win32icon:assets\app.ico @appArt src\*.cs
 if ($LASTEXITCODE) { throw 'SonySortTool.exe 빌드 실패' }
 
 & $csc @common /target:winexe /out:dist\Uninstall.exe /win32icon:assets\uninstall.ico @setupArt setup\Setup.cs @ui
@@ -70,10 +72,14 @@ if ($LASTEXITCODE) { throw 'Setup.exe 빌드 실패' }
 & $csc /nologo /codepage:65001 /optimize+ /warn:4 /target:exe /out:build\OrganizerTest.exe tests\OrganizerTest.cs src\Organizer.cs
 if ($LASTEXITCODE) { throw 'OrganizerTest.exe 빌드 실패' }
 
+& $csc /nologo /codepage:65001 /optimize+ /warn:4 /target:exe /out:build\UpdaterTest.exe /r:System.Drawing.dll @zipRef tests\UpdaterTest.cs src\Updater.cs src\Product.cs
+if ($LASTEXITCODE) { throw 'UpdaterTest.exe 빌드 실패' }
+
 foreach ($f in 'dist\SonySortTool.exe', 'dist\Uninstall.exe', 'dist\Setup.exe') { "빌드: $f  ($([math]::Round((Get-Item $f).Length / 1KB)) KB)" }
 
 if ($Test -or $Release) {
     & 'build\OrganizerTest.exe'; if ($LASTEXITCODE) { throw '정리 로직 테스트 실패' }
+    & 'build\UpdaterTest.exe'; if ($LASTEXITCODE) { throw '새 버전 확인 테스트 실패' }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'tests\SetupTest.ps1'; if ($LASTEXITCODE) { throw '설치·제거 테스트 실패' }
 }
 if (-not $Release) { return }

@@ -17,6 +17,7 @@ namespace SonySortTool
         readonly Settings settings = Settings.Load();
         readonly string startPath;
         readonly TableLayoutPanel layout;
+        readonly Header header;
         readonly DropZone drop;
         readonly Card tableCard, noteCard;
         readonly DayTable list;
@@ -47,8 +48,9 @@ namespace SonySortTool
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
             // ── 머리말 ──
-            var header = new Header { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            header.About.LinkClicked += (s, e) => { using (var f = new AboutForm()) f.ShowDialog(this); };
+            header = new Header { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            header.About.LinkClicked += (s, e) => ShowAbout();
+            header.UpdateLink.LinkClicked += (s, e) => UpdateClick(header.NewVersion);
 
             // ── 끌어다 놓는 곳 ──
             drop = new DropZone { Dock = DockStyle.Fill, Margin = new Padding(0, S(14), 0, S(12)) };
@@ -126,7 +128,7 @@ namespace SonySortTool
             // 창 어디에 놓아도 받음
             foreach (var c in new Control[] { this, layout, header, drop, tableCard, list, noteCard, options, footer, statusBox, status }) HookDrop(c);
 
-            Shown += (s, e) => { if (!string.IsNullOrWhiteSpace(this.startPath)) LoadFolder(this.startPath); };
+            Shown += (s, e) => { if (!string.IsNullOrWhiteSpace(this.startPath)) LoadFolder(this.startPath); CheckUpdateAtStart(); };
             FormClosing += (s, e) => {
                 if (busy) { e.Cancel = true; MessageBox.Show(this, "파일을 옮기는 중입니다. 끝난 뒤에 닫아 주세요.", Program.Title, MessageBoxButtons.OK, MessageBoxIcon.Information); }
             };
@@ -138,6 +140,53 @@ namespace SonySortTool
             var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
             MinimumSize = new Size(Math.Min(MinimumSize.Width, wa.Width), Math.Min(MinimumSize.Height, wa.Height));
             Size = new Size(Math.Min(Width, wa.Width), Math.Min(Height, wa.Height));
+        }
+
+        // ── 새 버전 ──────────────────────────────────────────────
+        // 프로그램을 열 때 새 버전 확인 (옵션. 설치한 프로그램만). 확인하지 못하면 아무것도 표시하지 않음
+        async void CheckUpdateAtStart()
+        {
+            bool check = settings.CheckUpdate && Updater.Installed;
+            string v = await Task.Run(() => { Updater.CleanTemp(); return check ? Updater.Check() : null; });
+            if (v != null && !IsDisposed) header.ShowUpdate(v);
+        }
+
+        // [정보] 창. 거기서 새 버전을 찾았으면 머리말에도 표시하고, [업데이트]를 눌렀으면 바로 업데이트
+        void ShowAbout()
+        {
+            using (var f = new AboutForm(settings)) {
+                f.ShowDialog(this);
+                if (f.NewVersion != null) header.ShowUpdate(f.NewVersion);
+                if (f.UpdateNow) UpdateClick(f.NewVersion);
+            }
+        }
+
+        // [업데이트]: 새 버전을 내려받아 설치 파일을 실행하고 프로그램을 닫음. 설치 파일이 프로그램을 다시 엶
+        async void UpdateClick(string version)
+        {
+            if (busy || version == null) return;
+            if (!Updater.Installed) { Updater.OpenPage(); return; }    // 설치 없이 실행한 프로그램: 내려받기 페이지를 엶
+            string msg = string.Format("새 버전({0})으로 업데이트할까요?\n\n새 버전을 내려받아 설치하고 프로그램을 다시 엽니다.\n설정과 정리 기록은 그대로 있습니다.", version);
+            if (lastRun != null && lastRun.Moved.Count > 0) msg += "\n\n프로그램을 다시 열면 방금 한 정리는 [되돌리기]로 되돌릴 수 없습니다.";
+            if (MessageBox.Show(this, msg, Program.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            string text = status.Text;
+            Color color = status.ForeColor;
+            bool canRun = runButton.Enabled;
+            SetBusy(true, "새 버전을 내려받는 중…", 0);
+            string error = null;
+            await Task.Run(() => {
+                try { Updater.StartSetup(Updater.Download(version)); }
+                catch (Exception ex) { error = ex.Message; }
+            });
+            SetBusy(false, null, 0);
+            if (error == null) { Close(); return; }
+
+            runButton.Enabled = canRun;
+            status.Text = text;
+            status.ForeColor = color;
+            if (MessageBox.Show(this, "새 버전을 내려받지 못했습니다.\n" + error + "\n\n내려받기 페이지를 열까요?", Program.Title,
+                                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Updater.OpenPage();
         }
 
         // ── 끌어다 놓기 ──────────────────────────────────────────
@@ -454,24 +503,41 @@ namespace SonySortTool
         }
     }
 
-    // 창 맨 위: 아이콘 · 이름 · 버전 · 한 줄 설명 · [정보]
+    // 창 맨 위: 아이콘 · 이름 · 버전 · 한 줄 설명 · [새 버전 · 업데이트] · [정보]
     class Header : Control
     {
         readonly Icon icon = Theme.AppIcon(Theme.S(40));
-        public readonly LinkLabel About;
+        public readonly LinkLabel About, UpdateLink;
+        public string NewVersion;       // 찾은 새 버전. 없으면 null
 
         public Header()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             About = new LinkLabel { Text = "정보", AutoSize = true, LinkColor = Theme.Muted, ActiveLinkColor = Product.Accent,
                                     LinkBehavior = LinkBehavior.HoverUnderline, BackColor = Theme.Window };
+            UpdateLink = new LinkLabel { AutoSize = true, Visible = false, LinkColor = Product.AccentDeep, ActiveLinkColor = Product.Accent,
+                                     LinkBehavior = LinkBehavior.HoverUnderline, BackColor = Theme.Window, Font = Theme.Font(9.75f, FontStyle.Bold) };
             Controls.Add(About);
+            Controls.Add(UpdateLink);
         }
+
+        // 새 버전이 있으면 [정보] 왼쪽에 [새 버전 1.5 · 업데이트]를 보여 줌
+        public void ShowUpdate(string version)
+        {
+            NewVersion = version;
+            UpdateLink.Text = "새 버전 " + version + " · 업데이트";
+            UpdateLink.Visible = true;
+            PerformLayout();
+            Invalidate();
+        }
+
+        int RightWidth { get { return About.Width + (UpdateLink.Visible ? UpdateLink.Width + Theme.S(16) : 0); } }
 
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
             About.Location = new Point(Width - About.Width, (Height - About.Height) / 2);
+            UpdateLink.Location = new Point(About.Left - Theme.S(16) - UpdateLink.Width, (Height - UpdateLink.Height) / 2);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -496,7 +562,7 @@ namespace SonySortTool
                 var cr = new Rectangle(x + t.Width + Theme.S(6), top + (t.Height - c.Height - Theme.S(4)) / 2 + Theme.S(1), c.Width + Theme.S(10), c.Height + Theme.S(4));
                 using (var path = Theme.Round(cr, cr.Height / 2f)) using (var b = new SolidBrush(Product.AccentSoft)) g.FillPath(b, path);
                 Theme.Text(g, v, chip, cr, Product.AccentDeep, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-                Theme.Text(g, line, sub, new Rectangle(x + Theme.S(1), top + t.Height - Theme.S(1), Width - x - About.Width - Theme.S(8), s.Height),
+                Theme.Text(g, line, sub, new Rectangle(x + Theme.S(1), top + t.Height - Theme.S(1), Width - x - RightWidth - Theme.S(8), s.Height),
                            Theme.Muted, TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
             }
         }
@@ -665,10 +731,13 @@ namespace SonySortTool
         }
     }
 
-    // [정보] 창: 만든 사람 · 문의 · 소스 코드
+    // [정보] 창: 만든 사람 · 문의 · 소스 코드 · 새 버전 확인
     class AboutForm : Form
     {
-        public AboutForm()
+        public string NewVersion;       // [지금 확인]으로 찾은 새 버전. 없으면 null
+        public bool UpdateNow;          // 찾은 새 버전의 [업데이트]를 눌러서 닫음
+
+        public AboutForm(Settings settings)
         {
             Text = "정보";
             Font = Theme.Font(9.75f);
@@ -691,11 +760,16 @@ namespace SonySortTool
             var stack = new Stack(this, pad, w - pad * 2, pad);
             stack.Add(head, Theme.S(52), Theme.S(16));
             stack.Text("소니 카메라로 찍은 영상(MP4·프록시·XML)과 사진(JPG·ARW·HIF)을 촬영일별 폴더로 정리하는 무료 프로그램입니다.", Font, Theme.Body, Theme.S(10));
-            stack.Text("· 촬영일은 영상마다 붙어 있는 XML의 촬영 시작 시각으로 정합니다\n· 영상·사진을 지우지 않고 옮기기만 합니다 (되돌리기 가능)\n· 인터넷에 연결하지 않으며, 어떤 정보도 수집하지 않습니다",
+            stack.Text("· 촬영일은 영상마다 있는 XML의 촬영 시작 시각으로 정합니다\n· 영상·사진을 지우지 않고 옮기기만 합니다 (되돌리기 가능)\n· 인터넷은 새 버전을 확인할 때만 씁니다\n· 어떤 정보도 수집하지 않습니다",
                        Font, Theme.Muted, Theme.S(16));
             Link(stack, "만든 사람", "이중필름 (유튜브)", Product.Channel);
             Link(stack, "문의·오류 제보", Product.Contact, "mailto:" + Product.Contact);
             Link(stack, "소스 코드", "GitHub", Product.Home);
+            CheckRow(stack);
+            var auto = new Toggle { Text = "프로그램을 열 때 새 버전 확인", Note = "버전 번호만 읽습니다", Font = Font, Checked = settings.CheckUpdate };
+            auto.CheckedChanged += (s, e) => { settings.CheckUpdate = auto.Checked; settings.Save(); };
+            stack.Y += Theme.S(4);
+            stack.Add(auto, pad, auto.PreferredSize.Width, Theme.S(28), 0);
             stack.Y += Theme.S(8);
             stack.Text("비영리 무료 배포 · " + Product.Notice, Theme.Font(8.75f), Theme.Faint, Theme.S(18));
             var ok = new PillButton { Text = "확인", Primary = true, DialogResult = DialogResult.OK };
@@ -711,6 +785,33 @@ namespace SonySortTool
             var link = new LinkLabel { Text = text, AutoSize = true, Left = Theme.S(110), LinkColor = Product.AccentDeep, ActiveLinkColor = Product.Accent,
                                        LinkBehavior = LinkBehavior.HoverUnderline, BackColor = Theme.Surface };
             link.LinkClicked += (s, e) => { try { Process.Start(url); } catch (Exception) { } };
+            row.Controls.Add(link);
+            stack.Add(row, Theme.S(24), Theme.S(2));
+        }
+
+        // "새 버전  [지금 확인]" → 결과: 최신 버전입니다 / [새 버전 1.5 · 업데이트] / 확인하지 못했습니다
+        void CheckRow(Stack stack)
+        {
+            var row = new Panel { BackColor = Theme.Surface };
+            row.Controls.Add(new Label { Text = "새 버전", AutoSize = false, Width = Theme.S(110), Height = Theme.S(22), ForeColor = Theme.Muted, BackColor = Theme.Surface });
+            var link = new LinkLabel { Text = "지금 확인", AutoSize = true, Left = Theme.S(110), LinkColor = Product.AccentDeep, ActiveLinkColor = Product.Accent,
+                                       LinkBehavior = LinkBehavior.HoverUnderline, BackColor = Theme.Surface, ForeColor = Theme.Body };
+            link.LinkClicked += async (s, e) => {
+                if (NewVersion != null) { UpdateNow = true; Close(); return; }
+                link.Enabled = false;
+                link.Text = "확인하는 중…";
+                string latest = await Task.Run(() => Updater.Latest());
+                if (IsDisposed) return;
+                link.Enabled = true;
+                if (Updater.IsNewer(latest, Product.Version)) {
+                    NewVersion = latest;
+                    link.Text = "새 버전 " + latest + " · 업데이트";
+                    return;
+                }
+                if (latest == null) { link.Text = "확인하지 못했습니다 · 다시 확인"; return; }
+                link.Text = "지금 버전이 최신 버전입니다";
+                link.LinkArea = new LinkArea(0, 0);     // 결과는 글자로만
+            };
             row.Controls.Add(link);
             stack.Add(row, Theme.S(24), Theme.S(2));
         }
