@@ -40,7 +40,7 @@ namespace SonySortTool
                     DeleteXml(); KeepXml(); XmlOnlyNoCardCleanup(); OldLayoutNoProxy(); Midnight();
                     SecondCardSameNames(); LooseFiles(); M4rootDropped(); AvchdLeftover(); MxfLeftover(); CustomTitle(); SizeFormat(); Guards();
                     JunkLeftovers(); EmptyDcimOptionOff(); LockedFolder(); PrivateContents();
-                    LiftOut(); LiftOutBlocked(); LiftOutWhileOpen();
+                    LiftOut(); LiftOutBlocked(); LiftOutWhileOpen(); FolderLabel();
                 }
             } finally {
                 try { Directory.Delete(temp, true); } catch (Exception) { }
@@ -435,6 +435,55 @@ namespace SonySortTool
             Check(!Directory.Exists(root), "탐색기가 놓으면 복사한 폴더가 남지 않음");
             var u = Organizer.Undo(r);
             Check(u.Restored == 14 && Exists(root, @"M4ROOT\SUB\C0564S03.MP4") && !Directory.Exists(Path.Combine(outside, "261004_DATA")), "되돌리면 원래대로");
+        }
+
+        // 날짜 폴더 이름의 DATA 자리를 바꿔 정리: 261012_제주_1M. 같은 이름이면 기존 폴더에 합치고, 다른 이름이면 다른 폴더
+        static void FolderLabel()
+        {
+            Console.WriteLine("[날짜 폴더 이름 바꾸기]");
+            Check(Organizer.CleanLabel(null) == "DATA" && Organizer.CleanLabel("  ") == "DATA" && Organizer.CleanLabel("...") == "DATA", "이름을 비우면 DATA");
+            Check(Organizer.CleanLabel(" a/b\\c:d*e?f\"g<h>i|j. ") == "abcdefghij", "폴더 이름에 쓸 수 없는 글자 · 앞뒤 공백 · 끝의 점을 뺌");
+            Check(Organizer.CleanLabel(new string('가', 40)).Length == Organizer.MaxLabel, "이름은 " + Organizer.MaxLabel + "자까지");
+
+            string root = Dir("label"), card1 = Path.Combine(root, "카드1"), card2 = Path.Combine(root, "카드2");
+            var t = new DateTime(2026, 10, 12, 8, 0, 0);
+            Touch(card1, "C0100.MP4", t); Xml(card1, "C0100", t, false); Touch(card1, "C0100S03.MP4", t);
+            var before = Snapshot(root);
+            var s = Organizer.Scan(root, " 제주 촬영 ");
+            Check(s.Label == "제주 촬영" && s.Days["261012"].Name == "261012_제주 촬영", "촬영일 뒤에 바꾼 이름: " + s.Days["261012"].Name);
+            Check(Organizer.PreviewName(s.Days["261012"], true, false) == "261012_제주 촬영_1M", "미리보기에 용량까지: 261012_제주 촬영_1M");
+
+            // 화면에서 이름을 고침: 폴더를 다시 훑지 않고 옮길 위치만 바뀜
+            Organizer.Relabel(s, "제주");
+            Check(s.Days.Count == 1 && s.Items.Count == 3 && s.Items.All(x => x.Dest.StartsWith(Path.Combine(root, "261012_제주") + "\\")), "이름을 고치면 옮길 위치가 바뀜");
+            var r = Organizer.Run(s, false, true, true, false, null);
+            Check(r.Moved.Count == 3 && r.Verified == 3 && r.FinalNames["261012"] == "261012_제주_1M", "261012_제주_1M으로 정리: " + r.FinalNames["261012"]);
+            Check(Exists(root, @"261012_제주_1M\261012_Footage\C0100.MP4") && Exists(root, @"261012_제주_1M\261012_Proxy\C0100_Proxy.MP4") &&
+                  Exists(root, @"261012_제주_1M\261012_XML\C0100M01.XML"), "원본·프록시·XML이 바꾼 이름의 날짜 폴더에");
+            Check(Organizer.Scan(root).Error != null && Organizer.Scan(root, "제주").Error != null, "이름을 바꾼 날짜 폴더도 다시 넣으면 할 일 없음");
+
+            // 같은 날짜의 두 번째 카드
+            Touch(card2, "C0200.MP4", t.AddHours(1)); Xml(card2, "C0200", t.AddHours(1), false);
+            var s2 = Organizer.Scan(root, "제주");
+            Check(s2.Items.Count == 2 && s2.Days["261012"].Existed && s2.Days["261012"].Name == "261012_제주_1M", "같은 이름이면 기존 날짜 폴더에 합칠 준비");
+            Organizer.Relabel(s2, null);
+            Check(!s2.Days["261012"].Existed && s2.Days["261012"].Name == "261012_DATA" && s2.Conflicts == 0, "다른 이름(DATA)이면 새 날짜 폴더");
+            var r2 = Organizer.Run(s2, false, true, true, false, null);
+            Check(r2.FinalNames["261012"] == "261012_DATA_1M" && r2.RenamedExisting.Count == 0 &&
+                  Directory.GetFiles(Path.Combine(root, "261012_제주_1M"), "*", SearchOption.AllDirectories).Length == 3, "이름이 다른 기존 날짜 폴더는 그대로");
+
+            var u2 = Organizer.Undo(r2);
+            var u = Organizer.Undo(r);
+            var after = Snapshot(root);
+            Check(u2.Restored == 2 && u.Restored == 3 && before.All(after.Contains) && !after.Any(p => p.StartsWith("261012_")), "되돌리면 날짜 폴더가 남지 않고 파일이 원래대로");
+
+            // 날짜 폴더를 복사한 폴더 밖으로 꺼내기 + 바꾼 이름
+            string inner = SonyCard(@"labellift\새 폴더"), outside = Path.GetDirectoryName(inner);
+            var r3 = Organizer.Run(Organizer.Scan(inner, "B롤"), true, true, true, true, null);
+            Check(r3.Lifted.SequenceEqual(new[] { "261003_B롤_1M", "261004_B롤_1M" }) && r3.RootRemoved && Exists(outside, @"261003_B롤_1M\261003_Footage\C0561.MP4"),
+                  "바꾼 이름으로 꺼냄: " + string.Join(", ", r3.Lifted));
+            var u3 = Organizer.Undo(r3);
+            Check(u3.Restored == 14 && Exists(inner, @"M4ROOT\CLIP\C0564.MP4") && !Directory.Exists(Path.Combine(outside, "261004_B롤_1M")), "되돌리면 원래대로");
         }
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]

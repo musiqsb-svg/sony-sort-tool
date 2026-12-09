@@ -11,7 +11,7 @@ using System.Windows.Forms;
 namespace SonySortTool
 {
     // 폴더를 넣으면 미리보기 → [정리 시작] → 결과 · [되돌리기]
-    //  머리말 / 끌어다 놓는 곳 (폴더를 넣으면 작아짐) / 날짜별 표 / 알림 / 옵션 / 상태 · 버튼
+    //  머리말 / 끌어다 놓는 곳 (폴더를 넣으면 작아짐) / 날짜별 표 / 알림 / 날짜 폴더 이름 · 옵션 / 상태 · 버튼
     class MainForm : Form
     {
         readonly Settings settings = Settings.Load();
@@ -25,6 +25,9 @@ namespace SonySortTool
         readonly PillButton runButton, undoButton, openButton;
         readonly Toggle xmlBox, sizeBox, liftBox, cardBox;
         readonly SlimProgress progress;
+        readonly NameField nameField;
+        readonly Timer nameTimer = new Timer { Interval = 250 };   // 이름을 치는 동안은 기다렸다가 미리보기에 반영
+        readonly ToolTip nameTip = new ToolTip();
         bool busy;
         string currentPath;
         ScanResult scan;
@@ -70,6 +73,22 @@ namespace SonySortTool
             noteCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(S(18), S(10), S(14), S(10)), Margin = new Padding(0, 0, 0, S(12)),
                                   Radius = S(10), Visible = false };
 
+            // ── 날짜 폴더 이름 (촬영일_이름_용량의 이름 자리. 기본 DATA) ──
+            // 설정에 저장하지 않음: 촬영마다 다른 이름이라 프로그램을 열 때는 늘 DATA
+            nameField = new NameField("날짜 폴더 이름", Organizer.DefaultLabel, Organizer.MaxLabel) {
+                Font = Font, Note = "비워 두면 DATA  ·  예: 제주촬영 → 261004_제주촬영_26G", Margin = new Padding(0, 0, 0, S(6)) };
+            nameField.Fit();
+            nameField.Box.TextChanged += NameChanged;
+            nameField.Box.KeyDown += (s, e) => {
+                if (e.KeyCode != Keys.Enter) return;
+                e.SuppressKeyPress = true;                      // 띵 소리 없이 바로 반영하고 [정리 시작]으로
+                ApplyName();
+                if (runButton.Enabled) runButton.Focus();
+            };
+            nameTimer.Tick += (s, e) => ApplyName();
+            string nameHelp = "날짜 폴더 이름에서 촬영일 뒤에 붙는 이름입니다.\n같은 날짜라도 이름이 다르면 다른 날짜 폴더를 만듭니다.\n프로그램을 다시 열면 DATA로 돌아갑니다.";
+            new ToolTip().SetToolTip(nameField, nameHelp);
+
             // ── 옵션 ──
             xmlBox = new Toggle { Text = "XML(카메라 메타데이터)은 휴지통으로", Note = "끄면 날짜별 XML 폴더에 따로 모읍니다", Checked = settings.DeleteXml };
             xmlBox.CheckedChanged += (s, e) => { settings.DeleteXml = xmlBox.Checked; settings.Save(); RefreshPreview(); };
@@ -83,6 +102,7 @@ namespace SonySortTool
             cardBox.CheckedChanged += (s, e) => { settings.TrashCard = cardBox.Checked; settings.Save(); };
             var options = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
                                                 Margin = new Padding(0, 0, 0, S(8)), BackColor = Theme.Window };
+            options.Controls.Add(nameField);
             foreach (var t in new[] { xmlBox, sizeBox, liftBox, cardBox }) { t.Margin = new Padding(0, 0, 0, S(2)); options.Controls.Add(t); }
 
             // ── 상태 · 버튼 ──
@@ -126,7 +146,7 @@ namespace SonySortTool
             Controls.Add(layout);
 
             // 창 어디에 놓아도 받음
-            foreach (var c in new Control[] { this, layout, header, drop, tableCard, list, noteCard, options, footer, statusBox, status }) HookDrop(c);
+            foreach (var c in new Control[] { this, layout, header, drop, tableCard, list, noteCard, options, nameField, nameField.Box, footer, statusBox, status }) HookDrop(c);
 
             Shown += (s, e) => { if (!string.IsNullOrWhiteSpace(this.startPath)) LoadFolder(this.startPath); CheckUpdateAtStart(); };
             FormClosing += (s, e) => {
@@ -216,8 +236,9 @@ namespace SonySortTool
             currentPath = path;
             lastRun = null;
             ShowFolder(path);
+            string label = nameField.Box.Text;
             SetBusy(true, "폴더를 살펴보는 중…", 0);
-            scan = await Task.Run(() => Organizer.Scan(path));
+            scan = await Task.Run(() => Organizer.Scan(path, label));
             SetBusy(false, null, 0);
             ShowPreview();
         }
@@ -227,6 +248,35 @@ namespace SonySortTool
         {
             drop.ShowFolder(path);
             layout.RowStyles[DropRow].Height = path == null ? S(202) : S(100);
+        }
+
+        // 날짜 폴더 이름 칸: 폴더 이름에 쓸 수 없는 글자는 바로 빼고 알려 줌. 미리보기에는 잠깐 뒤에 반영
+        void NameChanged(object sender, EventArgs e)
+        {
+            var box = nameField.Box;
+            var bad = Path.GetInvalidFileNameChars();
+            string text = box.Text, clean = new string(text.Where(c => Array.IndexOf(bad, c) < 0).ToArray());
+            if (clean != text) {
+                int caret = Math.Max(0, box.SelectionStart - (text.Length - clean.Length));
+                box.Text = clean;                               // 이 줄이 NameChanged를 다시 부름 → 타이머는 거기서
+                box.SelectionStart = Math.Min(caret, clean.Length);
+                nameTip.Show("폴더 이름에 쓸 수 없는 글자입니다:  \\ / : * ? \" < > |", box, 0, box.Height + S(10), 3000);
+                return;
+            }
+            nameTimer.Stop();
+            nameTimer.Start();
+        }
+
+        // 바꾼 이름을 미리보기에 반영. 폴더를 다시 훑지 않고 옮길 위치만 다시 계산
+        // 미리보기 상태에서만 함: 정리한 뒤에는 [되돌리기]가 옮긴 위치를 쓰므로 바꾸지 않음 (바꾼 이름은 다음 폴더부터)
+        void ApplyName()
+        {
+            nameTimer.Stop();
+            if (busy || lastRun != null || scan == null || scan.Error != null) return;
+            string label = Organizer.CleanLabel(nameField.Box.Text);
+            if (label == scan.Label) return;
+            Organizer.Relabel(scan, label);
+            ShowPreview();
         }
 
         // 옵션을 바꾸면 미리보기의 폴더 이름·용량·안내를 다시 계산
@@ -313,7 +363,7 @@ namespace SonySortTool
             if (lastRun != null && lastRun.FinalNames.TryGetValue(day, out name)) return name;
             DayFolder df;
             if (scan != null && scan.Days.TryGetValue(day, out df)) return Organizer.PreviewName(df, sizeBox.Checked, xmlBox.Checked);
-            return day + "_DATA";
+            return day + "_" + Organizer.CleanLabel(nameField.Box.Text);
         }
 
         static string Bytes(long b) { return Organizer.FormatSize(b) + "B"; }
@@ -401,6 +451,7 @@ namespace SonySortTool
         async void RunClick(object sender, EventArgs e)
         {
             if (busy || scan == null || scan.Error != null) return;
+            ApplyName();                                        // 방금 친 이름이 아직 반영 전이면 지금 반영
             var sc = scan;
             bool delXml = xmlBox.Checked, addSize = sizeBox.Checked, trashCard = cardBox.Checked, lift = liftBox.Checked;
             SetBusy(true, "정리하는 중…", sc.Items.Count);
@@ -475,9 +526,10 @@ namespace SonySortTool
                 msg += "\n\n휴지통으로 보낸 XML·카드 관리 파일은 자동으로 돌아오지 않습니다. 필요하면 휴지통에서 직접 복원하세요.";
             if (MessageBox.Show(this, msg, Program.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
+            string label = nameField.Box.Text;
             SetBusy(true, "되돌리는 중…", 0);
             var u = await Task.Run(() => Organizer.Undo(run));
-            scan = await Task.Run(() => Organizer.Scan(run.Root));
+            scan = await Task.Run(() => Organizer.Scan(run.Root, label));
             lastRun = null;
             SetBusy(false, null, 0);
             ShowPreview();
@@ -490,8 +542,10 @@ namespace SonySortTool
         void SetBusy(bool on, string text, int max)
         {
             busy = on;
+            if (on) nameTimer.Stop();
             UseWaitCursor = on;
             drop.Pick.Enabled = !on;
+            nameField.Box.ReadOnly = on;
             xmlBox.Enabled = sizeBox.Enabled = liftBox.Enabled = cardBox.Enabled = !on;
             status.ForeColor = Theme.Muted;
             if (on) { runButton.Enabled = false; undoButton.Enabled = false; openButton.Enabled = false; }
@@ -564,6 +618,71 @@ namespace SonySortTool
                 Theme.Text(g, v, chip, cr, Product.AccentDeep, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                 Theme.Text(g, line, sub, new Rectangle(x + Theme.S(1), top + t.Height - Theme.S(1), Width - x - RightWidth - Theme.S(8), s.Height),
                            Theme.Muted, TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            }
+        }
+    }
+
+    // 날짜 폴더 이름 입력 줄: 이름표 · 둥근 입력 칸 · 흐린 설명. 비워 두면 칸에 기본 이름(DATA)이 흐리게 보임
+    class NameField : Control
+    {
+        public readonly TextBox Box;
+        public string Note = null;
+        readonly string caption;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        public NameField(string caption, string cue, int maxLength)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            this.caption = caption;
+            Box = new TextBox { BorderStyle = BorderStyle.None, MaxLength = maxLength, BackColor = Theme.Surface, ForeColor = Theme.Ink,
+                                AccessibleName = caption };
+            Box.HandleCreated += (s, e) => SendMessage(Box.Handle, 0x1501, (IntPtr)1, cue);   // EM_SETCUEBANNER: 비어 있는 동안 흐린 글자 (칸을 눌러도 유지)
+            Box.GotFocus += (s, e) => Invalidate();
+            Box.LostFocus += (s, e) => Invalidate();
+            Controls.Add(Box);
+        }
+
+        int CaptionW { get { return Theme.Measure(caption, Font).Width; } }
+        Rectangle Frame { get { return new Rectangle(CaptionW + Theme.S(10), Theme.S(1), Theme.S(200), Height - Theme.S(3)); } }
+
+        // 글자에 맞춘 크기 (글꼴을 정한 뒤에 부름)
+        public void Fit()
+        {
+            int w = CaptionW + Theme.S(10) + Theme.S(200);
+            if (!string.IsNullOrEmpty(Note)) w += Theme.S(10) + Theme.Measure(Note, Font).Width;
+            Size = new Size(w + Theme.S(4), Theme.S(32));
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if (Box == null) return;
+            var f = Frame;
+            int pad = Theme.S(10);
+            Box.Bounds = new Rectangle(f.X + pad, f.Y + (f.Height - Box.PreferredHeight) / 2 + Theme.S(1), f.Width - pad * 2, Box.PreferredHeight);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (Frame.Contains(e.Location)) Box.Focus(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Window);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Theme.Text(g, caption, Font, new Rectangle(0, 0, CaptionW + Theme.S(2), Height), Theme.Body, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            var f = Frame;
+            var r = new RectangleF(f.X + 0.5f, f.Y + 0.5f, f.Width - 1, f.Height - 1);
+            using (var path = Theme.Round(r, Theme.S(8)))
+            using (var b = new SolidBrush(Theme.Surface))
+            using (var p = new Pen(Box.Focused ? Product.Accent : Theme.LineStrong, Box.Focused ? Math.Max(1f, 1.5f * Theme.Scale) : 1f)) {
+                g.FillPath(b, path);
+                g.DrawPath(p, path);
+            }
+            if (!string.IsNullOrEmpty(Note)) {
+                var nr = new Rectangle(f.Right + Theme.S(10), 0, Math.Max(0, Width - f.Right - Theme.S(10)), Height);
+                Theme.Text(g, Note, Font, nr, Theme.Faint, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
             }
         }
     }
